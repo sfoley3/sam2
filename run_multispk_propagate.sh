@@ -1,55 +1,58 @@
 #!/usr/bin/env bash
-# Run sam2_propagate.py for all speakers, splitting across specified GPUs.
-# Each worker queue processes its assigned speakers sequentially; workers run in parallel.
-# Always launches 2 jobs (worker queues) per GPU.
-# Usage: ./run_multispk_propagate.sh SESSION [GPU_IDS]
+# Run sam2_propagate.py for all speakers on the GPUs with the most free memory.
+# Picks up to MAX_GPUS GPUs and starts as many worker queues on each as fit,
+# assuming each job needs MEM_PER_JOB MiB. Each queue runs its speakers in turn.
+# Usage: [MEM_PER_JOB=8000] [MAX_GPUS=2] [MAX_JOBS_PER_GPU=4] ./run_multispk_propagate.sh SESSION
 #   SESSION: data-collection session to propagate (e.g. D1A) — required
-#   GPU_IDS: comma-separated GPU numbers, 1-2 GPUs (default: 0,1)
-#   Examples: ./run_multispk_propagate.sh D1A 0,1
-#             ./run_multispk_propagate.sh D1A 2
 
 set -euo pipefail
 cd "$(dirname "$0")"
 
 DATASET="longitudinal"
-
-# Parse data-collection session from first argument (required)
 SESSION="${1:-}"
 if [[ -z "$SESSION" ]]; then
     echo "ERROR: SESSION is required (e.g. D1A)." >&2
-    echo "Usage: $0 SESSION [GPU_IDS]" >&2
+    echo "Usage: $0 SESSION" >&2
     exit 1
 fi
 
-# Parse GPU IDs from second argument, default to "0,1"
-GPU_ARG="${2:-0,1}"
-IFS=',' read -ra GPUS <<< "$GPU_ARG"
-NUM_GPUS=${#GPUS[@]}
+MEM_PER_JOB="${MEM_PER_JOB:-8000}"          # MiB of GPU memory one job needs
+MAX_GPUS="${MAX_GPUS:-2}"
+MAX_JOBS_PER_GPU="${MAX_JOBS_PER_GPU:-4}"
+RESERVE=2000                                 # MiB left free on each GPU
 
-# Always run 2 jobs (worker queues) per GPU
-WORKERS_PER_GPU=2
-NUM_WORKERS=$((NUM_GPUS * WORKERS_PER_GPU))
+ALL_SPEAKERS=(ID01 ID02 ID03 ID07 ID08 ID09 ID10 ID11 ID12 ID13 ID14 ID16 ID17 ID18 ID20 ID21)
 
-ALL_SPEAKERS=(ID01 ID02 ID03 ID07 ID08 ID09 ID10
-                 ID11 ID12 ID13 ID14 ID16 ID17 ID18 ID20 ID21)
+# One entry per worker queue: the GPU it runs on.
+WORKER_GPU_IDS=()
+while IFS=', ' read -r gpu free; do
+    n=$(( (free - RESERVE) / MEM_PER_JOB ))
+    (( n > MAX_JOBS_PER_GPU )) && n=$MAX_JOBS_PER_GPU
+    echo "GPU $gpu: $free MiB free -> $n job(s)"
+    for ((j=0; j<n; j++)); do WORKER_GPU_IDS+=("$gpu"); done
+done < <(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits \
+         | sort -t, -k2 -nr | head -n "$MAX_GPUS")
+
+NUM_WORKERS=${#WORKER_GPU_IDS[@]}
+if (( NUM_WORKERS == 0 )); then
+    echo "ERROR: no GPU has $((MEM_PER_JOB + RESERVE)) MiB free." >&2
+    exit 1
+fi
 
 # Distribute speakers round-robin across worker queues
 declare -a GPU_SPEAKERS
-declare -a WORKER_GPU_IDS
-for ((g=0; g<NUM_WORKERS; g++)); do
-    WORKER_GPU_IDS[$g]="${GPUS[$((g % NUM_GPUS))]}"
-    GPU_SPEAKERS[$g]=""
-done
+for ((g=0; g<NUM_WORKERS; g++)); do GPU_SPEAKERS[$g]=""; done
 for ((i=0; i<${#ALL_SPEAKERS[@]}; i++)); do
     g=$((i % NUM_WORKERS))
     GPU_SPEAKERS[$g]="${GPU_SPEAKERS[$g]} ${ALL_SPEAKERS[$i]}"
 done
 
-echo "=== Propagation: ${#ALL_SPEAKERS[@]} speakers, session ${SESSION}, on ${NUM_GPUS} GPUs (${GPU_ARG}) with ${NUM_WORKERS} worker queues ==="
+echo "=== Propagation: ${#ALL_SPEAKERS[@]} speakers, session ${SESSION}, ${NUM_WORKERS} worker queues ==="
 for ((g=0; g<NUM_WORKERS; g++)); do
     echo "Worker $((g + 1)) on GPU ${WORKER_GPU_IDS[$g]}:${GPU_SPEAKERS[$g]}"
 done
 echo ""
+[[ -n "${DRY_RUN:-}" ]] && exit 0
 
 # Launch worker queues in parallel
 PIDS=()
@@ -61,7 +64,8 @@ for ((g=0; g<NUM_WORKERS; g++)); do
             echo "[GPU ${gpu_id}] Starting $spk ($SESSION) ..."
             python sam2_propagate.py \
                 --spk "$spk" --dataset "$DATASET" --data-session "$SESSION" \
-                --gpus "$gpu_id" --jobs 1 2>&1 | sed "s/^/[GPU${gpu_id} $spk] /"
+                --gpus "$gpu_id" --jobs 1 2>&1 | sed "s/^/[GPU${gpu_id} $spk] /" \
+                || echo "[GPU ${gpu_id}] FAILED $spk"
             echo "[GPU ${gpu_id}] Finished $spk"
         done
     ) &
@@ -72,4 +76,4 @@ echo "Waiting for all ${NUM_WORKERS} worker queues to finish..."
 wait "${PIDS[@]}"
 
 echo ""
-echo "=== All speakers done ==="
+echo "=== All queues done; check the log for FAILED and 'ERROR on' ==="
