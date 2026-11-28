@@ -343,14 +343,16 @@ def propagate_video(
     regions = session["regions"]
     standard_size = session.get("standard_size")
     init_frame_path = session.get("init_frame_path")
-    if not init_frame_path:
-        # Fallback for sessions saved before init_frame_path was added
+    if not init_frame_path or not os.path.exists(init_frame_path):
+        # Fallback for sessions saved before init_frame_path was added, or whose
+        # saved path is stale because the data directory moved
         init_frame_path = os.path.join(
             _spk_base(data_dir, spk, session_id), "sam_seg", f"{spk}_frame.jpg"
         )
         if os.path.exists(init_frame_path):
             print(f"  Using derived init frame path: {init_frame_path}")
         else:
+            print(f"  WARNING: no init frame at {init_frame_path}; prompting on the clip's first frame")
             init_frame_path = None
     video_basename = os.path.splitext(os.path.basename(video_path))[0]
 

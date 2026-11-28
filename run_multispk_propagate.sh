@@ -2,7 +2,7 @@
 # Run sam2_propagate.py for all speakers on the GPUs with the most free memory.
 # Picks up to MAX_GPUS GPUs and starts as many worker queues on each as fit,
 # assuming each job needs MEM_PER_JOB MiB. Each queue runs its speakers in turn.
-# Usage: [MEM_PER_JOB=8000] [MAX_GPUS=2] [MAX_JOBS_PER_GPU=4] ./run_multispk_propagate.sh SESSION
+# Usage: [GPUS=2,3] [MEM_PER_JOB=4000] [MAX_GPUS=2] [MAX_JOBS_PER_GPU=4] ./run_multispk_propagate.sh SESSION
 #   SESSION: data-collection session to propagate (e.g. D1A) — required
 
 set -euo pipefail
@@ -16,7 +16,7 @@ if [[ -z "$SESSION" ]]; then
     exit 1
 fi
 
-MEM_PER_JOB="${MEM_PER_JOB:-8000}"          # MiB of GPU memory one job needs
+MEM_PER_JOB="${MEM_PER_JOB:-4000}"          # MiB of GPU memory one job needs (measured ~2500)
 MAX_GPUS="${MAX_GPUS:-2}"
 MAX_JOBS_PER_GPU="${MAX_JOBS_PER_GPU:-4}"
 RESERVE=2000                                 # MiB left free on each GPU
@@ -30,7 +30,7 @@ while IFS=', ' read -r gpu free; do
     (( n > MAX_JOBS_PER_GPU )) && n=$MAX_JOBS_PER_GPU
     echo "GPU $gpu: $free MiB free -> $n job(s)"
     for ((j=0; j<n; j++)); do WORKER_GPU_IDS+=("$gpu"); done
-done < <(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits \
+done < <(nvidia-smi ${GPUS:+-i "$GPUS"} --query-gpu=index,memory.free --format=csv,noheader,nounits \
          | sort -t, -k2 -nr | head -n "$MAX_GPUS")
 
 NUM_WORKERS=${#WORKER_GPU_IDS[@]}
@@ -62,9 +62,9 @@ for ((g=0; g<NUM_WORKERS; g++)); do
     (
         for spk in "${spk_list[@]}"; do
             echo "[GPU ${gpu_id}] Starting $spk ($SESSION) ..."
-            python sam2_propagate.py \
+            python -u sam2_propagate.py \
                 --spk "$spk" --dataset "$DATASET" --data-session "$SESSION" \
-                --gpus "$gpu_id" --jobs 1 2>&1 | sed "s/^/[GPU${gpu_id} $spk] /" \
+                --gpus "$gpu_id" --jobs 1 2>&1 | sed -u "s/^/[GPU${gpu_id} $spk] /" \
                 || echo "[GPU ${gpu_id}] FAILED $spk"
             echo "[GPU ${gpu_id}] Finished $spk"
         done
