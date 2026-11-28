@@ -619,6 +619,13 @@ def main():
         metavar="N",
         help="Only propagate the first N frames of each video (diagnostic mode).",
     )
+    parser.add_argument(
+        "--skip-tasks",
+        nargs="*",
+        default=[],
+        metavar="TASK",
+        help="Skip videos whose name contains any of these (e.g. lwr, already propagated).",
+    )
     args = parser.parse_args()
 
     CONFIG_PATH = os.path.join(
@@ -659,6 +666,8 @@ def main():
 
     if spk in SUB_SPK:
         video_files = [f for f in video_files if "lwr" not in f]
+    if args.skip_tasks:
+        video_files = [f for f in video_files if not any(t in f for t in args.skip_tasks)]
 
     # missing_path = os.path.join(DATA_DIR, "missing_regions.txt")
     # with open(missing_path) as mf:
